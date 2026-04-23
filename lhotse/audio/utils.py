@@ -1,12 +1,131 @@
 import functools
+import json
 import logging
 import os
+import traceback
 import warnings
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-from typing import Callable, Optional
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional
 
 from lhotse.utils import NonPositiveEnergyError, Seconds, fastcopy, suppress_and_warn
+
+
+class ErrorType(Enum):
+    CORRUPTED_FILE = "corrupted_file"
+    UNSUPPORTED_FORMAT = "unsupported_format"
+    DURATION_TOO_SHORT = "duration_too_short"
+    DURATION_MISMATCH = "duration_mismatch"
+    AUDIO_LOADING = "audio_loading"
+    AUDIO_SAVING = "audio_saving"
+    VIDEO_LOADING = "video_loading"
+    NON_POSITIVE_ENERGY = "non_positive_energy"
+    NETWORK_ERROR = "network_error"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class ErrorRecord:
+    error_type: str
+    file_path: str
+    message: str
+    timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+    traceback: Optional[str] = None
+    additional_info: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "error_type": self.error_type,
+            "file_path": self.file_path,
+            "message": self.message,
+            "timestamp": self.timestamp,
+            "traceback": self.traceback,
+            "additional_info": self.additional_info,
+        }
+
+
+class ErrorCollector:
+    def __init__(self):
+        self._errors: List[ErrorRecord] = []
+        self._stats: Dict[str, int] = {}
+
+    def record(
+        self,
+        error_type: str,
+        file_path: str,
+        message: str,
+        exc_info: Optional[Exception] = None,
+        additional_info: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        tb_str = None
+        if exc_info is not None:
+            tb_str = "".join(
+                traceback.format_exception(type(exc_info), exc_info, exc_info.__traceback__)
+            )
+
+        record = ErrorRecord(
+            error_type=error_type,
+            file_path=file_path,
+            message=message,
+            traceback=tb_str,
+            additional_info=additional_info or {},
+        )
+        self._errors.append(record)
+        self._stats[error_type] = self._stats.get(error_type, 0) + 1
+
+    def get_errors(self) -> List[ErrorRecord]:
+        return self._errors.copy()
+
+    def get_stats(self) -> Dict[str, int]:
+        return self._stats.copy()
+
+    def get_summary(self) -> Dict[str, Any]:
+        return {
+            "total_errors": len(self._errors),
+            "error_counts": self._stats.copy(),
+            "errors_by_file": self._group_by_file(),
+        }
+
+    def _group_by_file(self) -> Dict[str, List[Dict[str, Any]]]:
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for err in self._errors:
+            if err.file_path not in grouped:
+                grouped[err.file_path] = []
+            grouped[err.file_path].append(
+                {
+                    "error_type": err.error_type,
+                    "message": err.message,
+                    "timestamp": err.timestamp,
+                }
+            )
+        return grouped
+
+    def to_json(self, file_path: str, include_traceback: bool = True) -> None:
+        output = {
+            "summary": self.get_summary(),
+            "errors": [
+                {
+                    k: v
+                    for k, v in err.to_dict().items()
+                    if include_traceback or k != "traceback"
+                }
+                for err in self._errors
+            ],
+        }
+        with open(file_path, "w", encoding="utf-8") as f:
+            json.dump(output, f, indent=2, ensure_ascii=False)
+
+    def clear(self) -> None:
+        self._errors.clear()
+        self._stats.clear()
+
+    def __len__(self) -> int:
+        return len(self._errors)
+
+    def __bool__(self) -> bool:
+        return len(self._errors) > 0
 
 _DEFAULT_LHOTSE_AUDIO_DURATION_MISMATCH_TOLERANCE: Seconds = 0.5
 _LHOTSE_AUDIO_DURATION_MISMATCH_TOLERANCE: Seconds = (
@@ -120,6 +239,41 @@ class AudioSavingError(Exception):
 
 class DurationMismatchError(Exception):
     pass
+
+
+class CorruptedFileError(AudioLoadingError):
+    pass
+
+
+class UnsupportedFormatError(AudioLoadingError):
+    pass
+
+
+class DurationTooShortError(AudioLoadingError):
+    pass
+
+
+def classify_error(exception: Exception) -> str:
+    if isinstance(exception, CorruptedFileError):
+        return ErrorType.CORRUPTED_FILE.value
+    elif isinstance(exception, UnsupportedFormatError):
+        return ErrorType.UNSUPPORTED_FORMAT.value
+    elif isinstance(exception, DurationTooShortError):
+        return ErrorType.DURATION_TOO_SHORT.value
+    elif isinstance(exception, DurationMismatchError):
+        return ErrorType.DURATION_MISMATCH.value
+    elif isinstance(exception, AudioLoadingError):
+        return ErrorType.AUDIO_LOADING.value
+    elif isinstance(exception, AudioSavingError):
+        return ErrorType.AUDIO_SAVING.value
+    elif isinstance(exception, VideoLoadingError):
+        return ErrorType.VIDEO_LOADING.value
+    elif isinstance(exception, NonPositiveEnergyError):
+        return ErrorType.NON_POSITIVE_ENERGY.value
+    elif isinstance(exception, ConnectionResetError):
+        return ErrorType.NETWORK_ERROR.value
+    else:
+        return ErrorType.UNKNOWN.value
 
 
 @contextmanager
