@@ -15,12 +15,21 @@ from .recording_set import RecordingSet
 from .source import AudioSource
 from .utils import (
     AudioLoadingError,
+    AudioSavingError,
+    CorruptedFileError,
     DurationMismatchError,
+    DurationTooShortError,
+    ErrorCollector,
+    ErrorRecord,
+    ErrorType,
+    UnsupportedFormatError,
     VideoInfo,
+    classify_error,
     get_audio_duration_mismatch_tolerance,
     null_result_on_audio_loading_error,
     set_audio_duration_mismatch_tolerance,
     suppress_audio_loading_errors,
+    suppress_video_loading_errors,
 )
 
 __all__ = [
@@ -28,7 +37,15 @@ __all__ = [
     "Recording",
     "RecordingSet",
     "AudioLoadingError",
+    "AudioSavingError",
+    "CorruptedFileError",
+    "UnsupportedFormatError",
+    "DurationTooShortError",
     "DurationMismatchError",
+    "ErrorType",
+    "ErrorRecord",
+    "ErrorCollector",
+    "classify_error",
     "VideoInfo",
     "audio_backend",
     "available_audio_backends",
@@ -44,4 +61,5 @@ __all__ = [
     "set_ffmpeg_torchaudio_info_enabled",
     "null_result_on_audio_loading_error",
     "suppress_audio_loading_errors",
+    "suppress_video_loading_errors",
 ]
